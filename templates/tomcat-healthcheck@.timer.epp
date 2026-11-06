@@ -1,0 +1,21 @@
+<%- |
+  Systemd::Unit::Timespan $startup_grace_period,
+  Systemd::Unit::Timespan $interval,
+| -%>
+# This file is managed by the tcif Puppet module. Manual changes will be lost.
+#
+# Health check timer for TcIF instance %i. Started by the instance
+# (Wants= in tomcat@<instance>.service.d/tcif.conf, when healthcheck is
+# enabled) and stopped/restarted with it.
+
+[Unit]
+Description=Health check timer for Tomcat instance %i
+# runs only while the instance runs: started with it, stopped with it
+BindsTo=tomcat@%i.service
+After=tomcat@%i.service
+
+[Timer]
+# grace period after (re)start for webapp deployment
+OnActiveSec=<%= $startup_grace_period %>
+OnUnitActiveSec=<%= $interval %>
+AccuracySec=5s

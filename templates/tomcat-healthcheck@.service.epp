@@ -1,0 +1,26 @@
+<%- |
+  Stdlib::AbsolutePath $instances_dir,
+  Integer[1]           $max_failures,
+| -%>
+# This file is managed by the tcif Puppet module. Manual changes will be lost.
+#
+# Health check of a templated tomcat instance %i, run by tomcat-healthcheck@%i.timer.
+
+[Unit]
+Description=Health check for Tomcat instance %i
+# Never start the instance just to check it
+Requisite=tomcat@%i.service
+After=tomcat@%i.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=<%= $instances_dir %>/%i/conf/instance.env
+# SLACK_WEBHOOK_URL: notifications before a restart (root only)
+EnvironmentFile=-/etc/sysconfig/tomcat-notify
+Environment=MAX_FAILURES=<%= $max_failures %>
+ExecStart=/usr/libexec/tomcat/healthcheck %i
+# failure counter in /run/tomcat-healthcheck/, kept between runs
+RuntimeDirectory=tomcat-healthcheck
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ReadWritePaths=/run/tomcat-healthcheck

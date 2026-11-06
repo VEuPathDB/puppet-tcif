@@ -1,5 +1,25 @@
-fixtures:                       
+fixtures:
+  forge_modules:
+    stdlib:
+      repo: "puppetlabs/stdlib"
+      ref: "9.7.0"
+    archive:
+      repo: "puppet/archive"
+      ref: "7.1.0"
+    selinux:
+      repo: "puppet/selinux"
+      ref: "5.0.0"
+    systemd:
+      repo: "puppet/systemd"
+      ref: "8.2.0"
+    # dependency of puppet/systemd
+    inifile:
+      repo: "puppetlabs/inifile"
+      ref: "6.2.0"
+  # site modules (tcif::users, and the ebrc_yum_repo and ebrc_java includes)
+  repositories:
+    users: "git@git.apidb.org:puppet-users"
+    ebrc_yum_repo: "git@git.apidb.org:puppet-ebrc_yum_repo"
+    ebrc_java: "https://github.com/veupathdb/puppet-ebrc_java.git"
   symlinks:
     tcif: "#{source_dir}"
-
-

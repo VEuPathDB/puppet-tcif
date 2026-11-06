@@ -1,0 +1,574 @@
+#!/bin/bash
+
+THIS=`basename $0`
+
+: ${TOMCAT_INSTANCES_DIR:=/usr/local/tomcat_instances}
+# force any relative path to canonical path
+TOMCAT_INSTANCES_DIR="$(readlink -e "$TOMCAT_INSTANCES_DIR")"
+
+#///////////////////////////////////////////////////////////////#
+#                                                               #
+#      Management script for Tomcat instances.                  #
+#      mheiges@uga.edu  2007                                    #
+#                                                               #
+#      Instances run as instances of the tomcat@.service        #
+#      systemd unit template; start/stop/status are delegated   #
+#      to systemctl.                                            #
+#                                                               #
+#///////////////////////////////////////////////////////////////#
+
+# clear invoker's env. Only use what is specified inline.
+unset $(/usr/bin/env | \
+    egrep -v 'TOMCAT_INSTANCES_DIR|USER' | \
+    egrep '^(\w+)=(.*)$' | \
+    /usr/bin/cut -d= -f1);
+
+export TERM=vt100 # for help piped through less
+export PATH=/bin:/usr/bin:/usr/local/bin
+
+# The url path to the Tomcat Manager for Tomcat 7 and later.
+MANAGER_PATH='manager/text'
+
+# manager-script user written to conf/tomcat-users.xml by the tcif Puppet module
+MANAGER_USER='tcif-manager'
+
+pushd $TOMCAT_INSTANCES_DIR &> /dev/null
+
+core_usage() {
+    echo
+    echo "Manage Tomcat instances and webapps."
+    echo
+    echo "Usage: sudo $THIS <start|stop|restart> <instance|all> [force]"
+    echo "       $THIS manage <instance> list"
+    echo "       $THIS manage <instance> <start|stop|reload|undeploy|redeploy> <webapp>"
+    echo "       $THIS manage <instance> deploy </path/to/context.xml>"
+    echo "       $THIS status [all]"
+    echo
+}
+
+usage() {
+    core_usage
+    echo "Use '$THIS help' for expanded information."
+    echo
+    exit 1
+}
+
+expanded_usage() {
+    local known_instances=`get_known_instances`
+    (
+      core_usage
+      echo "The <instance> option refers to a Tomcat server having its own configuration"
+      echo "and JVM process. Known Tomcat instances on this server are:"
+      echo "$known_instances"
+      echo
+      echo "Each instance can be stopped, started and restarted independently of the"
+      echo "others. In uncommon cases where the instance will not stop properly, you"
+      echo "can 'stop' with  the 'force' option to kill the JVM. The 'start', 'stop'"
+      echo "and 'restart' actions of the Tomcat instance affects all contained webapps,"
+      echo "therefore these actions require sudo permissions. Example:"
+      echo "  sudo $THIS restart ApiDB"
+      echo "Using 'all' in place of an instance name can be used to start or stop all"
+      echo "the known instances."
+      echo
+      echo "Each instance runs as the systemd service 'tomcat@<instance>'. Use"
+      echo "'systemctl status tomcat@<instance>' for details of its state. The JVM"
+      echo "console output is written to the instance's logs/catalina.out."
+      echo
+      echo "The 'manage' verb allows you to act within a given instance. The manage actions"
+      echo "do not require sudo permissions. The 'list' action will print the webapps"
+      echo "deployed in the instance and and their running state. Example:"
+      echo "  $THIS manage ApiDB list"
+      echo
+      echo "A given <webapp> can be started, stopped, reloaded, undeployed or redeployed"
+      echo "from the instance being managed. Example:"
+      echo "  $THIS manage ApiDB reload apidb.dev"
+      echo
+      echo "A 'redeploy' action first undeploys the existing context xml file from the"
+      echo "instance and then deploys that same xml file back in. The primary use case"
+      echo "for redeploy is to clear the webapp's cache of compiled JSP."
+      echo "If you want to change the context configuration then you must first undeploy"
+      echo "the webapp and then deploy a new, edited copy of the context xml file."
+      echo
+      echo "A webapp can be added to the instance via the 'deploy' command. A webapp"
+      echo "may not be running after deployment, so monitor the Tomcat logs during"
+      echo "deployment or use the $THIS 'list' command to check the webapp's"
+      echo "state after deploying. Example:"
+      echo "  $THIS manage ApiDB deploy \$PROJECT_HOME/../etc/apidb.dev.xml"
+      echo
+      echo "The 'status' verb prints the currently running Tomcat instances along with"
+      echo "their process id, process owner, ports and instance uptime. Append 'all'"
+      echo "to include instances that are not running."
+      echo
+      echo "Instances are managed by Puppet."
+      echo
+      echo "See http://s.eupathdb.org/1gjo853 for full documentation."
+      echo
+      echo "-------"
+      echo "$THIS is a product of EuPathDB Bioinformatics Resource Center <help@eupathdb.org>"
+    ) | less
+    exit $PIPESTATUS
+}
+
+get_known_instances() {
+    # an instance is a directory under /usr/local/tomcat_instances with a conf/instance.env file
+    possible_instances=`find $TOMCAT_INSTANCES_DIR -mindepth 1 -maxdepth 1 -type d -not -name Instance_Template -not -name shared -not -name common -not -name '.*' -printf '%f '`
+    declare -a known_instances
+    for dir in $possible_instances; do
+      [[ -f "$TOMCAT_INSTANCES_DIR/$dir/conf/instance.env" ]] &&
+        known_instances[${#known_instances[@]}]="$dir"
+    done
+    if [[ ${#known_instances[@]} -eq 0 ]];then
+      : #echo "<none found>"
+    else
+      echo "${known_instances[@]}"
+    fi
+}
+
+# Read the password of the MANAGER_USER from a given instance's
+# conf/tomcat-users.xml.
+set_manager_credentials() {
+    local instance=$1
+    userxml="${TOMCAT_INSTANCES_DIR}/${instance}/conf/tomcat-users.xml"
+    test -e $userxml || {
+       echo
+       echo "'$userxml' not found."
+       echo "Can not get tomcat login credentials."
+       echo
+       exit 1
+    }
+
+    # tomcat-users.xml has a default namespace, hence local-name()
+    TC_USER=$MANAGER_USER
+    TC_PASS=$(xmllint --xpath "string(//*[local-name()='user'][@username='${MANAGER_USER}']/@password)" "$userxml")
+    if [[ -z "$TC_PASS" ]]; then
+       echo
+       echo "no '${MANAGER_USER}' user in '$userxml'."
+       echo "Can not get tomcat login credentials."
+       echo
+       exit 1
+    fi
+}
+
+require_sudo() {
+    if [[ `id -u` != 0 ]]; then
+        echo 'sudo/root permissions required for this action.'; exit 4;
+    fi
+}
+
+# initialize for management tasks (start, stop, restart, manage)
+init_for_managment() {
+
+    [ "$INSTANCE" == "" ] && usage;
+
+    [ -d "${INSTANCE}" ] || { echo "Instance '$INSTANCE' not found."; exit 1; }
+
+    for arg in "$@"; do
+      if [[ "$arg" == "verbose" ]]; then
+        VERBOSE=1
+      fi
+    done
+
+    # The instance's environment (ports, CATALINA_OPTS, ...) is loaded by
+    # systemd from global.env and instance.env, not by this script.
+    UNIT="tomcat@${INSTANCE}.service"
+
+} # init_for_managment()
+
+# output the PID of the instance's JVM, or nothing if it is not running
+get_main_pid() {
+    local unit=${1:-$UNIT}
+    local pid=$(systemctl show -p MainPID --value "$unit" 2>/dev/null)
+    [[ -n "$pid" && "$pid" != "0" ]] && echo $pid
+}
+
+# output the value of a -D<name>=<value> system property from the
+# command line of the JVM with the given PID
+jvm_prop() {
+    local pid=$1
+    local name=$2
+    [[ -r /proc/$pid/cmdline ]] || return
+    tr '\0' '\n' < /proc/$pid/cmdline | sed -n "s/^-D${name//./\\.}=//p" | head -n 1
+}
+
+start() {
+    require_sudo
+
+    pid=$(get_main_pid)
+    if [[ -n "$pid" ]]; then
+        start_time=$(ps -o bsdstart= -p $pid)
+        echo "$INSTANCE is already started since $start_time"
+        exit
+    fi
+
+    echo starting $INSTANCE...
+
+    [[ $VERBOSE ]] && systemctl cat "$UNIT"
+
+    systemctl start "$UNIT" || return $?
+
+    # systemd returns as soon as the JVM is launched, so allow
+    # a few seconds for a bad configuration to make it exit.
+    for i in 1 2 3 4 5; do
+        sleep 1
+        if ! systemctl is-active --quiet "$UNIT"; then
+            echo "$INSTANCE failed to start. See ${TOMCAT_INSTANCES_DIR}/${INSTANCE}/logs/catalina.out"
+            echo "and 'systemctl status $UNIT'."
+            return 1
+        fi
+    done
+
+    return 0
+}
+
+stop() {
+    require_sudo
+
+    pid=$(get_main_pid)
+    if [[ -z "$pid" ]]; then
+        echo "$INSTANCE is already stopped"
+        return
+    fi
+
+    for arg in "$@"; do
+      if [[ "$arg" == "force" ]]; then
+          echo killing PIDs $pid...
+          # queue the stop job before killing so systemd does not
+          # treat the SIGKILL as a crash and restart the instance.
+          systemctl stop --no-block "$UNIT"
+          systemctl kill --signal=SIGKILL "$UNIT"
+          while [[ -n "$(get_main_pid)" ]]; do
+              sleep 1
+          done
+          systemctl reset-failed "$UNIT" &> /dev/null
+          return
+      fi
+    done
+
+    echo -n stopping $INSTANCE...
+
+    # systemd sends SIGTERM and, after TimeoutStopSec, SIGKILL.
+    systemctl stop --no-block "$UNIT"
+
+    # print a dot on the same line every 5 second that instance is still running
+    while [[ -n "$(get_main_pid)" ]]; do
+        echo -n "."
+        sleep 5
+    done
+
+    # add newline after last dot
+    echo ""
+}
+
+deployFile() {
+   cd ~-0 # cd back to user's cwd so a relative path to context.xml file is sensical
+   if [[ -z $2 ]]; then
+     echo
+     echo "no context xml file given"
+     echo
+     usage
+     exit 1
+   fi
+   local HTTP_PORT=$1
+   local context_xml_file=$(readlink -f $2)
+   if [[ ! -f $context_xml_file ]]; then
+     echo
+     echo "context xml file '$2' not found"
+     echo
+     usage
+     exit 1
+   fi
+   local context=$(xmllint --xpath "string(/*[local-name()='Context']/@path)" "$context_xml_file")
+   set_manager_credentials $INSTANCE
+   local deploy_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/deploy?config=file:$context_xml_file&war&path=$context"
+   [[ $VERBOSE ]] && echo "fetching '$deploy_url'"
+   curl -s "$deploy_url"
+   cd - > /dev/null
+}
+
+# pass in context xml to create and deploy from temporary context.xml file
+deployVirtual() {
+    local HTTP_PORT=$1
+    local context_xml_data="$2"
+    local tmp_ctx_file=$(mktemp -tu instance_manager.XXXXXXXXXX) || {
+        echo "could not create temp context file '$tmp_ctx_file'"; exit 1;
+    }
+    echo "$context_xml_data" > $tmp_ctx_file
+    local context=$(xmllint --xpath "string(/*[local-name()='Context']/@path)" "$tmp_ctx_file")
+    set_manager_credentials $INSTANCE
+    local deploy_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/deploy?config=file:$tmp_ctx_file&war&path=$context"
+    [[ $VERBOSE ]] && echo "fetching '$deploy_url'"
+    curl -s "$deploy_url"
+    rm -f $tmp_ctx_file || { echo "could not delete temp file '$tmp_ctx_file'. Please manually remove it."; }
+}
+
+undeploy() {
+    local webapp=$1
+    local tomcat_ctx=$([ "$webapp" == "ROOT" ] && echo "/" || echo "/$webapp")
+    echo -n "Whoa, Nelly, do you really want me to remove $webapp from $instance?[y/n] "
+    read ans
+    [ "$ans" != "y" ] && exit 1
+    echo
+    local undeploy_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/undeploy?path=$tomcat_ctx"
+    [[ $VERBOSE ]] && echo "fetching '$undeploy_url'"
+    curl -s "$undeploy_url"
+}
+
+tstatus() {
+
+    local showall=0
+
+    report_on=()
+    for arg in "$@"; do
+      if [[ "$arg" == "all" ]]; then
+        showall=1
+        report_on=()
+        break
+      else
+        report_on+=("$arg")
+      fi
+    done
+
+    local offline_instances=""
+    local running_count=0
+
+    format="%-10.10s %6.6s %10.10s %6.6s %6.6s %6.6s %10s\n"
+
+    printf "$format" INSTANCE PID USER HTTP AJP13 JMX UPTIME
+    for instance_name in `get_known_instances`; do
+
+        # filter on optional list of specific instances
+        if [[ ${#report_on[@]} -gt 0 && " ${report_on[*]} " != *" ${instance_name} "* ]]; then
+            continue
+        fi
+
+        pid=$(get_main_pid "tomcat@${instance_name}.service")
+        if [[ -z "$pid" ]]; then
+            offline_instances="$offline_instances $instance_name"
+            continue
+        fi
+
+        http=$(jvm_prop $pid http.port)
+        ajp13=$(jvm_prop $pid ajp13.port)
+        jmx=$(jvm_prop $pid com.sun.management.jmxremote.port)
+        user=$(ps -o user:32= -p $pid)
+        uptime=`ps -o etime= -p $pid | tr -d ' ' | sed "s/\(.*\)-\(.*\):\(.*\):\(.*\)/\1d \2h/; s/\(.*\):\(.*\):\(.*\)/\1h \2m/; s/\(.*\):\(.*\)/\1m \2s/"`
+
+        printf "$format" "$instance_name" "$pid" "$user" "$http" "$ajp13" "$jmx" "$uptime"
+
+        running_count=$((running_count + 1))
+
+    done
+
+    if [[ $showall -eq 1 ]]; then
+      if [[ ${#offline_instances} -gt 0 ]]; then
+        echo "Not running:"
+        for offline in $offline_instances; do echo $offline; done
+      fi
+    fi
+
+    # Return non-zero exit status if no instances are running. This is
+    # especially necessary when testing a specific instance
+    # ('instance_manager status FooDB') by provisioning tools such as
+    # Ansible or Puppet so it can tell the instance is not running.
+    if [[ $running_count -eq 0 ]]; then
+      exit 1
+    else
+      exit 0
+    fi
+}
+
+wstatus() {
+   local webapp=$1
+   local tomcat_ctx=$([ "$webapp" == "ROOT" ] && echo "/" || echo "/$webapp")
+   set_manager_credentials $INSTANCE
+   curl -s "http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/list" | egrep "^$tomcat_ctx:" | awk -F: "{print \$2}"
+}
+
+start_app() {
+    local webapp=$1
+    if [ -z $webapp ]; then
+      echo
+      echo "no webapp given"
+      echo
+      usage
+    fi
+
+    local tomcat_ctx=$([ "$webapp" == "ROOT" ] && echo "/" || echo "/$webapp")
+
+    if [ "`wstatus $webapp`" == "running" ]; then
+      echo
+      echo "$webapp is already running."
+      echo "I'm going to attempt to reload it instead."
+      echo
+      manage $INSTANCE reload $webapp
+    else
+      set_manager_credentials $INSTANCE
+      local start_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/start?path=$tomcat_ctx"
+      [[ $VERBOSE ]] && echo "fetching '$start_url'"
+      curl -s "$start_url"
+    fi
+}
+
+manage() {
+    [ "$1" == "" ] && usage;
+    [ ! -d "$1" ] && echo "Instance '$1' not found." && exit 1;
+    local instance=$1
+    local cmd=$2
+    local context=$3
+    local webapp=$(echo "$3" | sed -e "s/^\///")
+    local tomcat_ctx=$([ "$webapp" == "ROOT" ] && echo "/" || echo "/$webapp")
+
+    # the Tomcat Manager is reached through the HTTP port of the running JVM
+    local pid=$(get_main_pid "tomcat@${instance}.service")
+    if [[ -z "$pid" ]]; then
+        echo "$instance is not running"
+        exit 1
+    fi
+    HTTP_PORT=$(jvm_prop $pid http.port)
+
+    set_manager_credentials $instance
+
+    case "$cmd" in
+        list)
+            local list_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/list"
+            [[ $VERBOSE ]] && echo "fetching '$list_url'"
+            curl -s "$list_url"
+            ;;
+        stop)
+            if [ -z $webapp ]; then
+              echo
+              echo "no webapp given"
+              echo
+              usage
+            fi
+            local stop_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/stop?path=$tomcat_ctx"
+            [[ $VERBOSE ]] && echo "fetching '$stop_url'"
+            curl -s "$stop_url"
+            ;;
+        start)
+            if [ -z $webapp ]; then
+              echo
+              echo "no webapp given"
+              echo
+              usage
+            fi
+            start_app $webapp
+            ;;
+        reload)
+            if [ -z $webapp ]; then
+              echo
+              echo "no webapp given"
+              echo
+              usage
+            fi
+            if [ "`wstatus $webapp`" == "stopped" ]; then
+                echo
+                echo "$webapp is stopped. I will attempt to start it. Wish me luck."
+                echo
+              start_app $webapp
+            else
+              local reload_url="http://$TC_USER:$TC_PASS@127.0.0.1:$HTTP_PORT/${MANAGER_PATH}/reload?path=$tomcat_ctx"
+              [[ $VERBOSE ]] && echo "fetching '$reload_url'"
+              curl -s "$reload_url"
+            fi
+            ;;
+        undeploy)
+            if [ -z $webapp ]; then
+              echo
+              echo "no webapp given"
+              echo
+              usage
+            fi
+            undeploy $webapp
+            ;;
+        redeploy)
+            ctx_xml_file="$TOMCAT_INSTANCES_DIR/$instance/conf/Catalina/localhost/$webapp.xml"
+            contextXmlData="$(cat $ctx_xml_file)" || {
+                echo "'$ctx_xml_file' not found or is not readable. Is $webapp deployed in $instance? Quitting."; exit 1;
+            }
+            undeploy $webapp
+            deployVirtual $HTTP_PORT "$contextXmlData"
+            ;;
+        deploy)
+            deployFile $HTTP_PORT $context
+            ;;
+           *)
+            cat <<EOF
+Usage: $THIS manage $instance COMMAND
+Command Options:
+        list
+        stop <webapp>
+        start <webapp>
+        reload <webapp>
+        deploy </path/to/context.xml>
+        undeploy <webapp>
+        redeploy <webapp>
+EOF
+            ;;
+    esac
+}
+
+INSTANCE=$2
+# Special case when starting/stopping instance 'all'. Iteratively
+# invoke this script for each active instance found.
+if [[
+  "$INSTANCE" == "all" &&
+  ("$1" == "stop" || "$1" == "start" || "$1" == "restart")
+]]; then
+  require_sudo
+  for instance in `$0 list`; do
+    $0 $1 $instance $3
+  done
+  exit 0
+fi
+
+case "$1" in
+  start)
+    init_for_managment "$@"
+    start "${@:3}"
+    exit $?
+    ;;
+
+  stop)
+    init_for_managment "$@"
+    stop "${@:3}"
+    exit $?
+    ;;
+
+  enable|disable)
+    echo "Instances are managed by Puppet."
+    exit 1
+    ;;
+
+  restart)
+    init_for_managment "$@"
+    stop "${@:3}"
+    start "${@:3}"
+    exit $?
+    ;;
+
+  stat*)
+    shift
+    tstatus "$@"
+    ;;
+
+  man*)
+    shift
+    init_for_managment "$@"
+    manage "$@"
+    exit $?
+    ;;
+
+  help)
+    expanded_usage
+    exit $?
+    ;;
+
+  list)
+    get_known_instances
+    ;;
+
+  *)
+    usage
+    ;;
+esac

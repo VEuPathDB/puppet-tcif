@@ -1,0 +1,10 @@
+#!/bin/sh
+#
+# ExecStart of tomcat@.service.
+#
+# This file is labeled tomcat_exec_t by the tcif tomcat SELinux module,
+# so systemd starts the instance in the tomcat_t domain. CATALINA_HOME, CATALINA_BASE,
+# CATALINA_OPTS etc. come from global.env and instance.env (EnvironmentFile=) from the systemd unit.
+
+
+exec "${CATALINA_HOME}/bin/catalina.sh" run

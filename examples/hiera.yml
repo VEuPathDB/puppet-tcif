@@ -1,3 +1,56 @@
+tcif::instances_dir: /usr/local/tomcat_instances
+tcif::java_home: "%{lookup('ebrc_java::java_home')}"
+tcif::catalina_home: /usr/local/apache-tomcat-9
+
+# packages from the EBRC yum repo
+tcif::packages:
+  - tomcat-9
+#  - tomcat-11
+
+tcif::oracle_home: "%{lookup('oracle_home')}"
+
+# defaults for every instance's ajp13_secret / ajp13_allowedRequestAttributesPattern;
+# the secret is also the mod_jk worker secret (tcif::modjk_connector)
+tcif::ajp13_secret: changeme
+tcif::ajp13_allowedRequestAttributesPattern: 'SERVER_ADDR|HTTP_ACCEPT_ENCODING'
+
+# health check, for instances with healthcheck: true (defaults shown)
+tcif::healthcheck_max_failures: 5
+tcif::healthcheck_startup_grace_period: 30min
+tcif::healthcheck_interval: 1min
+# OOM report email recipients (default: none, no email)
+tcif::mailto:
+  - root
+# Slack messages from the health check and the OOM report
+#tcif::slack_webhook_url: https://hooks.slack.com/services/..........
+
+# deep-merged into every instance: catalina_opts, env and addons are merged per
+# key (the instance wins; ~ removes a catalina_opts/env key)
+tcif::instance_defaults:
+  public_logs: true
+  env:
+    LANG: en_US.UTF-8
+  catalina_opts:
+    MEM: "-Xms256m -Xmx1024m"
+    # the port comes from each instance's jmx_port
+    JMX_OPTS: >-
+      -Dcom.sun.management.jmxremote
+      -Dcom.sun.management.jmxremote.ssl=false
+      -Dcom.sun.management.jmxremote.authenticate=false
+    # relative paths are in the instance directory
+    GC: "-Xlog:gc*:file=logs/gc.log:time,uptime,level:filecount=10,filesize=50M"
+    # heap dump and crash report in /tmp, then the OOM report (mail, Slack)
+    OOM: >-
+      -XX:+HeapDumpOnOutOfMemoryError
+      -XX:HeapDumpPath=/tmp/
+      -XX:ErrorFile=/tmp/hs_err_pid%p.log
+      -XX:+CrashOnOutOfMemoryError
+      -XX:OnOutOfMemoryError=/usr/libexec/tomcat/oom-report
+  addons:
+    JDBC:
+      source: "file:///u01/app/oracle/product/19/db_1/jdbc/lib/ojdbc8.jar"
+      dest:   shared/lib/ojdbc8.jar
+
 tcif::instances:
   TemplateDB:
     ensure: running
@@ -5,21 +58,8 @@ tcif::instances:
     ajp13_port: 9309
     jmx_port:   9305
     tomcat_user: tomcat_3
-    template_ver: 6.0.35
-    addons:
-      JDBC:
-        source: "file:///u01/app/oracle/product/11.2.0.3/db_1/jdbc/lib/ojdbc6.jar"
-        dest:   shared/lib/ojdbc6.jar
-    environment: |
-        CATALINA_OPTS['JMX_OPTS']="\
-          -Dcom.sun.management.jmxremote \
-          -Dcom.sun.management.jmxremote.port=\$JMX_PORT \
-          -Dcom.sun.management.jmxremote.ssl=false \
-          -Dcom.sun.management.jmxremote.authenticate=false"
-tcif::global:
-    instances_dir: /usr/local/tomcat_instances
-    java_home: "%{lookup('ebrc_java::java_home')}"
-    catalina_home: /usr/local/apache-tomcat-6.0.35
-    oracle_home: "%{lookup('oracle_home')}"
-    environment: |
-        CATALINA_OPTS['MEM']="-Xms256m -Xmx1024m"
+    template_ver: 9.0.x
+    catalina_opts:
+      MEM: "-Xms2g -Xmx2g"
+      GC: ~
+    healthcheck: true

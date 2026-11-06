@@ -1,0 +1,63 @@
+#!/bin/sh
+#
+# Health check for a templated tomcat instance, run by tomcat-healthcheck@<instance>.service.
+# Probes /health (HealthCheckValve in server.xml) and restarts the instance
+# after MAX_FAILURES consecutive failures. Before the restart it sends a Slack
+# message when SLACK_WEBHOOK_URL is set (/etc/sysconfig/tomcat-notify).
+
+instance=$1
+state=/run/tomcat-healthcheck/${instance}.failures
+url="http://127.0.0.1:${HTTP_PORT}/health"
+
+host=$(hostname)
+
+if curl --silent --fail --max-time 10 --output /dev/null "$url"; then
+    rm -f "$state"
+    exit 0
+fi
+
+failures=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
+echo "$failures" > "$state"
+
+if [ "$failures" -lt "$MAX_FAILURES" ]; then
+    # tolerated failure: logged and counted only
+    exit 0
+fi
+
+send_slack() {
+    [ -n "$SLACK_WEBHOOK_URL" ] || return 0
+    payload=$(jq -n \
+      --arg host "$host" \
+      --arg instance "$instance" \
+      --arg url "$url" \
+      --arg failures "${failures}/${MAX_FAILURES}" \
+      '
+      {
+        text: "TOMCAT HEALTH CHECK: restarting \($instance) on \($host)",
+        blocks: [
+          { type: "header",
+            text: { type: "plain_text", text: "TOMCAT HEALTH CHECK FAILED" } },
+          { type: "section",
+            text: { type: "mrkdwn", text: ([
+              "*HOST:*\t\t\t\($host)",
+              "*INSTANCE:*\t\t\($instance)",
+              "*URL:*\t\t\t\t\($url)",
+              "*FAILURES:*\t\t\($failures)",
+              "*ACTION:*\t\t\trestarting tomcat@\($instance).service"
+            ] | join("\n")) } }
+        ]
+      }') || return 1
+
+    curl --silent --show-error --fail --max-time 10 -X POST \
+      -H 'Content-Type: application/json' \
+      --data "$payload" \
+      "$SLACK_WEBHOOK_URL" > /dev/null
+}
+
+# a failed notification is logged but does not prevent the restart
+send_slack || echo "Slack notification failed"
+
+echo "restarting tomcat@${instance}.service"
+rm -f "$state"
+systemctl restart --no-block "tomcat@${instance}.service"
+exit 1

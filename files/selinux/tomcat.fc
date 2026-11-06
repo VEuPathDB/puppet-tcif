@@ -1,0 +1,14 @@
+# systemd units installed by the tcif Puppet module
+/etc/systemd/system/tomcat@\.service	--	gen_context(system_u:object_r:tomcat_unit_file_t,s0)
+/etc/systemd/system/tomcat\.target	--	gen_context(system_u:object_r:tomcat_unit_file_t,s0)
+
+# ExecStart of tomcat@.service
+/usr/libexec/tomcat/server	--	gen_context(system_u:object_r:tomcat_exec_t,s0)
+
+# CATALINA_HOME, e.g. /usr/local/apache-tomcat-9. bin/ is executed by tomcat_t; the rest stays usr_t.
+#/usr/local/apache-tomcat-[0-9]+/bin(/.*)?		gen_context(system_u:object_r:bin_t,s0)
+
+# CATALINA_BASE of each instance, including stopped ones (_<name>), and the
+# shared/ directory
+/usr/local/tomcat_instances(/.*)?		gen_context(system_u:object_r:tomcat_var_lib_t,s0)
+/usr/local/tomcat_instances/[^/]+/logs(/.*)?	gen_context(system_u:object_r:tomcat_log_t,s0)

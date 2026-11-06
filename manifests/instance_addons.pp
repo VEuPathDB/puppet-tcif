@@ -1,74 +1,59 @@
-# Install 'addons' into a named instance.
-# Parameters:
-#   $instance_name: Required. The name of the instance being amended
-#   $instances_dir: Required. The base directory path where $instance_name
-#                    is located.
-#   $source: Required. The location of the file being installed. This uses
-#            the archive module so its syntax requirements apply. See
-#            https://github.com/puppet-community/puppet-archive
-#   $dest: Required. The relative filepath destination, including file name.
-#          This path is relative to the ${instances_dir}/${instance_name}.
-#   $sha256: Optional. The sha256 checksum of the source file. See documentation
-#            for the archive module for details. If not defined, no checksum
-#            validation will occur.
+# Install an addon file into a TcIF instance, e.g. a JDBC driver into
+# shared/lib or a war into webapps. Declared by tcif::instance for each entry
+# of its addons parameter.
 #
-# The instance will be restarted upon changes to addons.
-#
-# TODO: if $source value begins with 'puppet://' then use File resource
-# instead of the archive module.
+# @param instance_name   The instance, whose service is restarted on changes.
+# @param instance_path   The instance directory.
+# @param dest            Destination of the file, relative to the instance directory.
+# @param owner           Owner of the file.
+# @param group           Group of the file.
+# @param source          Location of the file; anything puppet/archive accepts
+#                        (file://, http(s)://, puppet://, ...).
+# @param ensure          'present' or 'absent'.
+# @param sha256          Optional sha256 checksum of the source.
+# @param mode            Mode of the file.
 #
 define tcif::instance_addons (
-  $ensure          = 'present',
-  $instance_name   = undef,
-  $instances_dir   = undef,
-  $instance_ensure = undef,
-  $source          = undef,
-  $dest            = undef,
-  $sha256          = undef,
-  $owner,
-  $group,
-  $mode,
+  String[1]                 $instance_name,
+  Stdlib::AbsolutePath      $instance_path,
+  String[1]                 $source,
+  String[1]                 $dest,
+  String[1]                 $owner,
+  String[1]                 $group,
+  Enum['present', 'absent'] $ensure = 'present',
+  Optional[String[1]]       $sha256 = undef,
+  Stdlib::Filemode          $mode   = '0640',
 ) {
 
+  $path = "${instance_path}/${dest}"
+
+  $service = Service["tomcat@${instance_name}.service"]
+
   if $ensure == 'absent' {
-    file { "${instances_dir}/${instance_name}/${dest}":
+    file { $path:
       ensure => absent,
-      notify => Service["tcif-${instance_name}"],
+      notify => $service,
     }
   } else {
-
-    if $sha256 {
-      $checksum = $sha256
-      $checksum_type = 'sha256'
-    } else {
-      $checksum = undef
-      $checksum_type = undef
-    }
-
-    $path = $instance_ensure ? {
-      'stopped' => "${instances_dir}/_${instance_name}/${dest}",
-      default => "${instances_dir}/${instance_name}/${dest}"
-    }
-    $serviceNotify = $instance_ensure ? {
-      'stopped' => [],
-      default => [Service["tcif-${instance_name}"]]
-    }
-
-    exec { "set addon $path perms":
-      command   => "chown $owner:$group $path; chmod $mode $path",
-      refreshonly => true,
-      subscribe => Archive[$path]
-    }
-
     archive { $path:
       ensure        => present,
       extract       => false,
       source        => $source,
-      checksum      => $checksum,
-      checksum_type => $checksum_type,
-      require       => Exec["make-${instance_name}"],
-      notify        => $serviceNotify,
+      checksum      => $sha256,
+      checksum_type => $sha256 ? { undef => undef, default => 'sha256' },
+      require       => File[$instance_path],
+      notify        => $service,
     }
 
+    # ownership and mode only; the content comes from the archive resource
+    file { $path:
+      ensure  => file,
+      owner   => $owner,
+      group   => $group,
+      mode    => $mode,
+      require => Archive[$path],
+      notify  => $service,
+    }
   }
+
 }

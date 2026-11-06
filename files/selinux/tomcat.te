@@ -1,0 +1,177 @@
+policy_module(tomcat, 1.0.0)
+
+########################################
+#
+# Replacement for the distribution's tomcat module, for the Tomcat Instance
+# Framework (TcIF) layout, without unconfined_domain(tomcat_t):
+#
+#   /usr/libexec/tomcat/server           ExecStart of tomcat@.service (tomcat_exec_t)
+#   /usr/local/apache-tomcat-<N>         CATALINA_HOME, bin/ is bin_t
+#   /usr/local/tomcat_instances/<name>   CATALINA_BASE (tomcat_var_lib_t)
+#   /usr/local/tomcat_instances/<name>/logs  (tomcat_log_t)
+#
+# Installed by the tcif Puppet module (tcif::selinux) with a higher priority
+# than the system module, which it replaces (semodule -i installs local
+# modules at priority 400).
+#
+
+########################################
+#
+# Declarations
+#
+
+attribute tomcat_domain;
+
+tomcat_domain_template(tomcat)
+
+type tomcat_unit_file_t;
+systemd_unit_file(tomcat_unit_file_t)
+
+gen_require(`
+	type init_t;
+	type logrotate_t;
+')
+
+#######################################
+#
+# tomcat local policy
+#
+
+auth_use_nsswitch(tomcat_t)
+
+# Temporary fix, while missing SELinux policies for HSM
+#init_stream_connect_script(tomcat_t)
+
+########################################
+#
+# tomcat domain local policy
+#
+
+allow tomcat_t self:capability { setuid kill };
+
+allow tomcat_t self:process { execmem setcap setsched signal signull };
+
+allow tomcat_t self:tcp_socket { accept listen };
+
+allow tomcat_domain self:fifo_file rw_fifo_file_perms;
+allow tomcat_domain self:unix_stream_socket create_stream_socket_perms;
+allow tomcat_domain self:process { execmem execstack };
+
+kernel_read_network_state(tomcat_domain)
+kernel_read_net_sysctls(tomcat_domain)
+
+# bin_t includes CATALINA_HOME/bin (catalina.sh, run by the server script)
+corecmd_exec_bin(tomcat_domain)
+corecmd_exec_shell(tomcat_domain)
+
+# TcIF HTTP, AJP and JMX ports (unlabeled, or labeled for other services
+# such as 9080 ocsp_port_t, 9180 pki_ca_port_t, 9280 hplip_port_t).
+# The JMX RMI port is ephemeral (bind to port 0) and needs no rule.
+corenet_tcp_bind_all_unreserved_ports(tomcat_t)
+# required by every bind(), in addition to the port's name_bind
+corenet_tcp_bind_generic_node(tomcat_domain)
+
+#corenet_udp_bind_generic_node(tomcat_domain)
+#corenet_tcp_bind_http_port(tomcat_domain)
+#corenet_tcp_bind_http_cache_port(tomcat_domain)
+#corenet_tcp_bind_mxi_port(tomcat_domain)
+#corenet_tcp_bind_bctp_port(tomcat_domain)
+
+corenet_tcp_connect_http_port(tomcat_domain)
+corenet_tcp_connect_ldap_port(tomcat_domain)
+#corenet_tcp_connect_mxi_port(tomcat_domain)
+#corenet_tcp_connect_http_cache_port(tomcat_domain)
+corenet_tcp_connect_amqp_port(tomcat_domain)
+#corenet_tcp_connect_ibm_dt_2_port(tomcat_domain)
+# TODO: needed if webapps call other instances or services on unlabeled ports
+#corenet_tcp_connect_unreserved_ports(tomcat_domain)
+#corenet_tcp_bind_jboss_management_port(tomcat_domain)
+corenet_tcp_connect_smtp_port(tomcat_domain)
+#corenet_tcp_connect_gds_db_port(tomcat_domain)
+#corenet_tcp_connect_mssql_port(tomcat_domain)
+#corenet_tcp_connect_mongod_port(tomcat_domain)
+#corenet_sendrecv_mssql_client_packets(tomcat_domain)
+corenet_tcp_connect_oracle_port(tomcat_domain)
+corenet_sendrecv_oracle_client_packets(tomcat_domain)
+corenet_tcp_connect_postgresql_port(tomcat_domain)
+#corenet_tcp_connect_mysqld_port(tomcat_domain)
+#corenet_tcp_connect_redis_port(tomcat_domain)
+
+dev_dontaudit_append_rand(tomcat_domain)
+dev_read_rand(tomcat_domain)
+dev_read_urand(tomcat_domain)
+dev_read_sysfs(tomcat_domain)
+
+domain_use_interactive_fds(tomcat_domain)
+
+libs_exec_ldconfig(tomcat_domain)
+
+files_delete_usr_dirs(tomcat_domain)
+files_manage_usr_files(tomcat_domain)
+
+fs_getattr_all_fs(tomcat_domain)
+fs_read_hugetlbfs_files(tomcat_domain)
+fs_read_cgroup_files(tomcat_domain)
+
+# javax.net.ssl.trustStore=/etc/pki/ca-trust/extracted/java/cacerts
+miscfiles_read_generic_certs(tomcat_domain)
+
+sysnet_dns_name_resolve(tomcat_domain)
+
+optional_policy(`
+	# OnOutOfMemoryError report script (mail through postdrop)
+	mta_send_mail(tomcat_domain)
+')
+
+optional_policy(`
+	# Webapps live under /var/www/<site>/ (docBase of their context files),
+	# shared with apache and labeled httpd_sys_content_t.
+	apache_read_sys_content(tomcat_t)
+	# jars and native libraries are mmap()ed
+	gen_require(`
+		type httpd_sys_content_t;
+	')
+	allow tomcat_t httpd_sys_content_t:file map;
+
+	# Directories the webapps write to; labeled httpd_sys_rw_content_t by the
+	# veupathdb_httpd module (/var/www/Common/ai-expr-cache, /var/www/Common/tmp)
+	apache_manage_sys_content_rw(tomcat_t)
+')
+
+optional_policy(`
+	# Oracle client from the veupathdb_oracle site module: configuration
+	# (tnsnames.ora, ldap.ora, sqlnet.ora, timezone data) for JDBC
+	gen_require(`
+		type oracle_t, oracle_lib_t;
+	')
+	allow tomcat_t oracle_t:dir { getattr open read search };
+	allow tomcat_t oracle_t:file { getattr open read };
+
+	# ORACLE_HOME/lib is on LD_LIBRARY_PATH (global.env); only the OCI
+	# driver loads it, the JDBC thin driver is pure Java
+	allow tomcat_t oracle_lib_t:dir { getattr open read search };
+	allow tomcat_t oracle_lib_t:file { execute getattr map open read };
+')
+
+########################################
+#
+# Other domains, for the TcIF layout
+#
+
+# systemd on behalf of tomcat@.service, before the service process starts:
+# EnvironmentFile= (shared/conf/global.env, <instance>/conf/instance.env) and
+# ConditionPathExists=<instance>/conf/instance.env
+read_files_pattern(init_t, tomcat_var_lib_t, tomcat_var_lib_t)
+
+# StandardOutput=append:<instance>/logs/catalina.out, created on first start
+create_files_pattern(init_t, tomcat_log_t, tomcat_log_t)
+append_files_pattern(init_t, tomcat_log_t, tomcat_log_t)
+
+# ReadWritePaths=<instance> bind mount. Also granted by the init_create_dirs
+# boolean (default on); stated here so the unit does not depend on it.
+#allow init_t tomcat_var_lib_t:dir mounton;
+
+# logrotate expands <instances>/*/logs/...: list the instances directory and
+# each instance directory. The logs (tomcat_log_t) are log files logrotate
+# already manages.
+list_dirs_pattern(logrotate_t, tomcat_var_lib_t, tomcat_var_lib_t)

@@ -1,0 +1,46 @@
+<%- |
+  Stdlib::AbsolutePath $instances_dir,
+  String               $tomcat_group,
+| -%>
+# This file is managed by the tcif Puppet module. Manual changes will be lost.
+#
+# Tomcat Instance Framework instance. %i is the instance name, i.e. the
+# directory name under <%= $instances_dir %>.
+# The per-instance drop-in tomcat@<instance>.service.d/tcif.conf sets User=.
+
+[Unit]
+Description=Tomcat instance %i (Tomcat Instance Framework)
+Wants=network-online.target
+After=network-online.target remote-fs.target
+PartOf=tomcat.target
+RequiresMountsFor=/var/www
+ConditionPathExists=<%= $instances_dir %>/%i/conf/instance.env
+
+[Service]
+Type=simple
+EnvironmentFile=<%= $instances_dir %>/shared/conf/global.env
+EnvironmentFile=<%= $instances_dir %>/%i/conf/instance.env
+# SLACK_WEBHOOK_URL (root only) for the OOM report
+EnvironmentFile=-/etc/sysconfig/tomcat-notify
+Environment=CATALINA_BASE=<%= $instances_dir %>/%i UMASK=0022
+WorkingDirectory=<%= $instances_dir %>/%i
+ExecStart=/usr/libexec/tomcat/server
+SuccessExitStatus=143
+Restart=on-abort
+TimeoutStopSec=30
+StandardOutput=append:<%= $instances_dir %>/%i/logs/catalina.out
+StandardError=inherit
+
+# safe default; the per-instance drop-in sets the real user
+User=tomcat
+Group=<%= $tomcat_group %>
+
+ProtectSystem=full
+ReadWritePaths=-<%= $instances_dir %>/%i
+<%#ReadWritePaths=-<%= $instances_dir %><%#/%i%>
+<%#ReadWritePaths=-/var/www/Common/tmp%>
+<%#ReadWritePaths=-/var/tmp/wdk%>
+<%#ReadWritePaths=-/var/www/Common/ai-expr-cache%>
+
+[Install]
+WantedBy=multi-user.target tomcat.target

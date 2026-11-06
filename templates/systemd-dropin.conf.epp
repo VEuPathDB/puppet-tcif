@@ -1,0 +1,15 @@
+<%- |
+  String                      $tomcat_user,
+  String                      $tomcat_group,
+  Boolean                     $healthcheck,
+| -%>
+# This file is managed by the tcif Puppet module. Manual changes will be lost.
+
+<% if $healthcheck { -%>
+[Unit]
+Wants=tomcat-healthcheck@%i.timer
+<% } -%>
+
+[Service]
+User=<%= $tomcat_user %>
+Group=<%= $tomcat_group %>

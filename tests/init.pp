@@ -9,4 +9,7 @@
 # Learn more about module testing here:
 # http://docs.puppetlabs.com/guides/tests_smoke.html
 #
-include tcif
+class { 'tcif':
+  catalina_home => '/usr/local/apache-tomcat-9',
+  java_home     => '/usr/lib/jvm/java-25',
+}

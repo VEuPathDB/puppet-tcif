@@ -1,0 +1,10 @@
+# This file is managed by the tcif Puppet module. Manual changes will be lost.
+#
+# Groups all Tomcat Instance Framework instances (tomcat@<instance>.service).
+# Restarting this target restarts every running instance.
+
+[Unit]
+Description=Tomcat Instance Framework instances
+
+[Install]
+WantedBy=multi-user.target

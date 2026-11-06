@@ -1,0 +1,71 @@
+#!/bin/sh
+#
+# OutOfMemoryError report for a Tomcat instance, run by the JVM as the
+# instance's user (-XX:OnOutOfMemoryError=/usr/libexec/tomcat/oom-report).
+# Mails MAILTO (space separated recipients) and sends a Slack message to
+# SLACK_WEBHOOK_URL, each when set (/etc/sysconfig/tomcat-notify, which
+# tomcat@.service passes to the JVM).
+
+# The JVM is the parent process; CATALINA_BASE comes from its environment
+# (tomcat@.service).
+INSTANCE=$(basename "$CATALINA_BASE")
+HOST=$(hostname)
+CMDLINE=$(tr '\0' ' ' < /proc/$PPID/cmdline)
+DUMP_FILE="/tmp/java_pid${PPID}.hprof"
+REPORT_FILE="/tmp/hs_err_pid${PPID}.log"
+
+chmod 644 "$DUMP_FILE"
+
+# Escape characters that would break HTML
+html_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+CMDLINE_HTML=$(printf '%s\n' "$CMDLINE" | html_escape)
+row() { printf '<tr><td><b>%s</b></td><td style="font-family: monospace;">%s</td></tr>\n' "$1" "$2"; }
+
+if [ -n "$MAILTO" ]; then
+mail -M "text/html" -s "JVM OOM: $INSTANCE on $HOST" $MAILTO << EOF
+<html><body>
+<h3>JAVA OOM EXCEPTION</h3>
+<table>
+$(row "HOST:"        "$HOST")
+$(row "INSTANCE:"    "$INSTANCE")
+$(row "DUMP FILE:"   "$DUMP_FILE")
+$(row "ERROR REPORT FILE:" "$REPORT_FILE")
+$(row "PROCESS:" "")
+</table>
+
+<pre>$CMDLINE_HTML</pre>
+
+</body></html>
+EOF
+fi
+
+########################################################################
+# Slack notification
+########################################################################
+[ -n "$SLACK_WEBHOOK_URL" ] || exit 0
+
+SLACK_PAYLOAD=$(jq -n \
+  --arg host "$HOST" \
+  --arg instance "$INSTANCE" \
+  --arg dump "$DUMP_FILE" \
+  --arg report "$REPORT_FILE" \
+  '
+  {
+    text: "TOMCAT OOM: \($instance) on \($host)",
+    blocks: [
+      { type: "header",
+        text: { type: "plain_text", text: "TOMCAT OOM EXCEPTION" } },
+      { type: "section",
+        text: { type: "mrkdwn", text: ([
+          "*HOST:*\t\t\t\t\($host)",
+          "*INSTANCE:*\t\t\($instance)",
+          "*DUMP FILE:*\t\t\($dump)",
+          "*REPORT FILE:*\t\($report)"
+        ] | join("\n")) } }
+    ]
+  }')
+
+curl -sS --max-time 10 -X POST \
+  -H 'Content-Type: application/json' \
+  --data "$SLACK_PAYLOAD" \
+  "$SLACK_WEBHOOK_URL" > /dev/null

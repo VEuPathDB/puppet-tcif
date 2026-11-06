@@ -1,0 +1,15 @@
+<%- |
+  Stdlib::AbsolutePath $instances_dir,
+| -%>
+# This file is managed by the tcif Puppet module. Manual changes will be lost.
+
+# catalina.out is opened by systemd with O_APPEND (StandardOutput=append:),
+# so copytruncate is safe.
+<%= $instances_dir %>/*/logs/catalina.out {
+    copytruncate
+    dateext
+    weekly
+    rotate 4
+    compress
+    missingok
+}
