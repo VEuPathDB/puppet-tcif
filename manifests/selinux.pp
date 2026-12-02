@@ -23,6 +23,11 @@ class tcif::selinux {
       require => Selinux::Module['tomcat'],
     }
 
+    selinux::exec_restorecon { $tcif::instances_dir:
+      refreshonly => true,
+      subscribe   => Selinux::Module['tomcat'],
+    }
+
     # CATALINA_HOME is not managed by Puppet, so relabel its bin/ (bin_t)
     # when the module changes. Files Puppet manages get their labels on
     # creation and are corrected on later runs.
