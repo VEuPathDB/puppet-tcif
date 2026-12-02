@@ -1,7 +1,6 @@
 # Host-wide Tomcat Instance Framework configuration: the instances directory,
 # shared files, global.env, the catalina.out logrotate configuration and the
 # systemd units.
-
 class tcif::config {
 
   $instances_dir = $tcif::instances_dir
@@ -11,29 +10,12 @@ class tcif::config {
     "${instances_dir}/shared",
     "${instances_dir}/shared/conf",
     "${instances_dir}/shared/webapps",
-#     "${instances_dir}/shared/webapps/ROOT",
   ]:
     ensure => directory,
     owner  => 'tomcat',
     group  => $tcif::tomcat_group,
     mode   => '0755',
   }
-
-#   file { "${instances_dir}/shared/conf/cacerts":
-#     ensure => file,
-#     owner  => 'tomcat',
-#     group  => $tcif::tomcat_group,
-#     mode   => '0644',
-#     source => 'puppet:///modules/tcif/shared/conf/cacerts',
-#   }
-#
-#   file { "${instances_dir}/shared/webapps/ROOT/index.jsp":
-#     ensure => file,
-#     owner  => 'tomcat',
-#     group  => $tcif::tomcat_group,
-#     mode   => '0644',
-#     source => 'puppet:///modules/tcif/shared/webapps/ROOT/index.jsp',
-#   }
 
   # A change restarts every instance through tomcat.target (PartOf=).
   file { "${instances_dir}/shared/conf/global.env":
@@ -102,11 +84,6 @@ class tcif::config {
       mailto            => [$tcif::mailto].flatten.filter |$m| { $m =~ NotUndef }.join(' '),
       slack_webhook_url => $_slack_webhook_url,
     })),
-  }
-
-  # replaced by /etc/sysconfig/tomcat-notify
-  file { '/etc/sysconfig/tomcat-healthcheck':
-    ensure => absent,
   }
 
   # tomcat-healthcheck@.timer and tomcat-healthcheck@.service. Neither is
