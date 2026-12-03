@@ -64,7 +64,7 @@ class tcif (
   include ::ebrc_yum_repo
   include ::ebrc_java
 
-  contain tcif::selinux
+  include tcif::selinux
   contain tcif::users
   contain tcif::install
   contain tcif::config
