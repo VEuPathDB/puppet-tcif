@@ -64,10 +64,12 @@ kernel_read_net_sysctls(tomcat_domain)
 corecmd_exec_bin(tomcat_domain)
 corecmd_exec_shell(tomcat_domain)
 
-# TcIF HTTP, AJP and JMX ports (unlabeled, or labeled for other services
-# such as 9080 ocsp_port_t, 9180 pki_ca_port_t, 9280 hplip_port_t).
+# TcIF HTTP, AJP and JMX ports (unlabeled, or labeled for other services such as 9080 ocsp_port_t, 9280 hplip_port_t).
+# However, 9180 pki_ca_port_t is an exception because that rule only covers port types whose lowest port is 1024 or above,
+# and pki_ca_port_t starts at 829.
 # The JMX RMI port is ephemeral (bind to port 0) and needs no rule.
 corenet_tcp_bind_all_unreserved_ports(tomcat_t)
+corenet_tcp_bind_pki_ca_port(tomcat_t)
 # required by every bind(), in addition to the port's name_bind
 corenet_tcp_bind_generic_node(tomcat_domain)
 
