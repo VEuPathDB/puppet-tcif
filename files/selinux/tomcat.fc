@@ -12,3 +12,6 @@
 # shared/ directory
 /usr/local/tomcat_instances(/.*)?		gen_context(system_u:object_r:tomcat_var_lib_t,s0)
 /usr/local/tomcat_instances/[^/]+/logs(/.*)?	gen_context(system_u:object_r:tomcat_log_t,s0)
+
+# WDK scratch directory created by profiles::ebrc_wdk_common_support.
+/var/tmp/wdk(/.*)?		gen_context(system_u:object_r:tomcat_tmp_t,s0)
