@@ -30,6 +30,7 @@ systemd_unit_file(tomcat_unit_file_t)
 gen_require(`
 	type init_t;
 	type logrotate_t;
+	type nfs_t;
 ')
 
 #######################################
@@ -139,6 +140,12 @@ optional_policy(`
 	# veupathdb_httpd module (/var/www/Common/ai-expr-cache, /var/www/Common/tmp)
 	apache_manage_sys_content_rw(tomcat_t)
 ')
+
+# Data files on NFS mounts under /var/www (e.g. /var/www/Common/apiSiteFilesMirror), labeled nfs_t so provide read-only access.
+fs_read_nfs_files(tomcat_t)
+fs_read_nfs_symlinks(tomcat_t)
+# Java may mmap() large read-only data files
+allow tomcat_t nfs_t:file map;
 
 optional_policy(`
 	# Oracle client from the veupathdb_oracle site module: configuration
