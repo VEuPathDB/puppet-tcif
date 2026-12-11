@@ -184,6 +184,12 @@ optional_policy(`
 	allow tomcat_t oracle_lib_t:file { execute getattr map open read };
 ')
 
+optional_policy(`
+	# libpq service discovery (/etc/sysconfig/pgsql/pg_service.conf), read by
+	# the WDK perl scripts through DBD::Pg
+	postgresql_read_config(tomcat_t)
+')
+
 ########################################
 #
 # Other domains, for the TcIF layout
