@@ -190,6 +190,19 @@ optional_policy(`
 	postgresql_read_config(tomcat_t)
 ')
 
+optional_policy(`
+	# Files under /var/www that are also bind mounted into containers get
+	# relabeled container_file_t by podman (:z/:Z); keep read-only access,
+	# same as httpd_t in veupathdb_httpd. container_file_t comes from
+	# container-selinux, hence optional.
+	gen_require(`
+		type container_file_t;
+	')
+	allow tomcat_t container_file_t:dir { getattr open read search };
+	allow tomcat_t container_file_t:file { getattr open read };
+	allow tomcat_t container_file_t:lnk_file { getattr read };
+')
+
 ########################################
 #
 # Other domains, for the TcIF layout
