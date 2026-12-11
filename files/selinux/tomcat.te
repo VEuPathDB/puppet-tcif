@@ -27,6 +27,12 @@ tomcat_domain_template(tomcat)
 type tomcat_unit_file_t;
 systemd_unit_file(tomcat_unit_file_t)
 
+# Programs the webapps run, such as the WDK scripts in
+# /var/www/<product>/<site>/gus_home/bin (jbrowseNames, jbrowseTracks).
+# Executable by tomcat_t only; httpd and its CGI scripts cannot run them.
+type tomcat_script_exec_t;
+files_type(tomcat_script_exec_t)
+
 gen_require(`
 	type init_t;
 	type logrotate_t;
@@ -133,13 +139,29 @@ optional_policy(`
 	# jars and native libraries are mmap()ed
 	gen_require(`
 		type httpd_sys_content_t;
+		type unconfined_t;
 	')
 	allow tomcat_t httpd_sys_content_t:file map;
 
 	# Directories the webapps write to; labeled httpd_sys_rw_content_t by the
 	# veupathdb_httpd module (/var/www/Common/ai-expr-cache, /var/www/Common/tmp)
 	apache_manage_sys_content_rw(tomcat_t)
+
+	# gus_home/bin is created by the site build/management scripts, running
+	# as unconfined_t. Label it tomcat_script_exec_t at creation, so the
+	# transient site directories need no restorecon (same approach as
+	# cgi-bin in veupathdb_httpd). Files created in it inherit the type.
+	# Note: this matches ANY directory named "bin" created by unconfined_t in
+	# ANY httpd_sys_content_t directory; type transitions cannot be scoped to
+	# a full path. A "bin" that is moved (mv) into place keeps its old label.
+	filetrans_pattern(unconfined_t, httpd_sys_content_t, tomcat_script_exec_t, dir, "bin")
 ')
+
+# WDK scripts (tomcat_script_exec_t), run directly by the webapps through
+# jspawnhelper without a domain transition; interpreters such as perl are bin_t
+can_exec(tomcat_t, tomcat_script_exec_t)
+list_dirs_pattern(tomcat_t, tomcat_script_exec_t, tomcat_script_exec_t)
+read_lnk_files_pattern(tomcat_t, tomcat_script_exec_t, tomcat_script_exec_t)
 
 # Data files on NFS mounts under /var/www (e.g. /var/www/Common/apiSiteFilesMirror), labeled nfs_t so provide read-only access.
 fs_read_nfs_files(tomcat_t)

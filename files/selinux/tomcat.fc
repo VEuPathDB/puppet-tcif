@@ -15,3 +15,8 @@
 
 # WDK scratch directory created by profiles::ebrc_wdk_common_support.
 /var/tmp/wdk(/.*)?		gen_context(system_u:object_r:tomcat_tmp_t,s0)
+
+# WDK scripts run by the webapps. New gus_home/bin dirs get this label at
+# creation through the filetrans rule in tomcat.te; this entry keeps restorecon
+# and full relabels from resetting them to httpd_sys_content_t.
+/var/www/[^/]+/[^/]+/gus_home/bin(/.*)?	gen_context(system_u:object_r:tomcat_script_exec_t,s0)
